@@ -520,17 +520,142 @@ fn wait_complete_lines(
     entries.extend(extras);
 
     if entries.is_empty() {
-        vec![Line::from(Span::from("No agents completed yet"))]
-    } else {
-        entries
+        return vec![Line::from(Span::from("No agents completed yet"))];
+    }
+
+    if entries.len() == 1 {
+        let (thread_id, metadata, status) = entries
             .into_iter()
-            .map(|(thread_id, metadata, status)| {
-                let mut spans = agent_label_spans(agent_label(thread_id, &metadata));
-                spans.push(Span::from(": ").dim());
-                spans.extend(status_summary_spans(status));
-                spans.into()
-            })
-            .collect()
+            .next()
+            .expect("single-entry wait completion");
+        let mut spans = agent_label_spans(agent_label(thread_id, &metadata));
+        spans.push(Span::from(": ").dim());
+        spans.extend(status_summary_spans(status));
+        return vec![spans.into()];
+    }
+
+    wait_complete_table_lines(entries)
+}
+
+fn wait_complete_table_lines(
+    entries: Vec<(ThreadId, AgentMetadata, &CollabAgentState)>,
+) -> Vec<Line<'static>> {
+    struct Row {
+        agent: String,
+        role: String,
+        status: CollabAgentStatus,
+        result: String,
+    }
+
+    let rows = entries
+        .into_iter()
+        .map(|(thread_id, metadata, state)| {
+            let agent = metadata
+                .agent_nickname
+                .as_deref()
+                .map(str::trim)
+                .filter(|nickname| !nickname.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| thread_id.to_string());
+            let role = metadata
+                .agent_role
+                .as_deref()
+                .map(str::trim)
+                .filter(|role| !role.is_empty())
+                .unwrap_or("-")
+                .to_string();
+            Row {
+                agent: truncate_text(&agent, 32),
+                role: truncate_text(&role, 18),
+                status: state.status.clone(),
+                result: wait_result_text(state),
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let agent_width = table_column_width("Agent", rows.iter().map(|row| row.agent.as_str()));
+    let role_width = table_column_width("Role", rows.iter().map(|row| row.role.as_str()));
+    let status_width = table_column_width(
+        "Status",
+        rows.iter().map(|row| wait_status_label(&row.status)),
+    );
+
+    let mut lines = vec![Line::from(vec![
+        Span::from(pad_table_cell("Agent", agent_width))
+            .dim()
+            .bold(),
+        Span::from("  ").dim(),
+        Span::from(pad_table_cell("Role", role_width)).dim().bold(),
+        Span::from("  ").dim(),
+        Span::from(pad_table_cell("Status", status_width))
+            .dim()
+            .bold(),
+        Span::from("  ").dim(),
+        Span::from("Result").dim().bold(),
+    ])];
+
+    for row in rows {
+        let status_label = wait_status_label(&row.status);
+        lines.push(Line::from(vec![
+            Span::from(pad_table_cell(&row.agent, agent_width)).cyan(),
+            Span::from("  ").dim(),
+            Span::from(pad_table_cell(&row.role, role_width)),
+            Span::from("  ").dim(),
+            wait_status_table_span(pad_table_cell(status_label, status_width), &row.status),
+            Span::from("  ").dim(),
+            Span::from(row.result),
+        ]));
+    }
+
+    lines
+}
+
+fn table_column_width<'a>(header: &str, values: impl Iterator<Item = &'a str>) -> usize {
+    values
+        .map(str::len)
+        .chain(std::iter::once(header.len()))
+        .max()
+        .unwrap_or(header.len())
+}
+
+fn pad_table_cell(value: &str, width: usize) -> String {
+    format!("{value:<width$}")
+}
+
+fn wait_result_text(status: &CollabAgentState) -> String {
+    let Some(message) = status.message.as_ref() else {
+        return String::new();
+    };
+    let message_preview = truncate_text(
+        &message.split_whitespace().collect::<Vec<_>>().join(" "),
+        COLLAB_AGENT_RESPONSE_PREVIEW_GRAPHEMES,
+    );
+    message_preview
+}
+
+fn wait_status_label(status: &CollabAgentStatus) -> &'static str {
+    match status {
+        CollabAgentStatus::PendingInit => "Pending",
+        CollabAgentStatus::Running => "Running",
+        CollabAgentStatus::Interrupted => "Interrupted",
+        CollabAgentStatus::Completed => "Completed",
+        CollabAgentStatus::Errored => "Error",
+        CollabAgentStatus::Shutdown => "Shutdown",
+        CollabAgentStatus::NotFound => "Not found",
+    }
+}
+
+fn wait_status_table_span(label: String, status: &CollabAgentStatus) -> Span<'static> {
+    match status {
+        CollabAgentStatus::PendingInit => Span::from(label).cyan(),
+        CollabAgentStatus::Running => Span::from(label).cyan().bold(),
+        // Allow `.yellow()`
+        #[allow(clippy::disallowed_methods)]
+        CollabAgentStatus::Interrupted => Span::from(label).yellow(),
+        CollabAgentStatus::Completed => Span::from(label).green(),
+        CollabAgentStatus::Errored => Span::from(label).red(),
+        CollabAgentStatus::Shutdown => Span::from(label),
+        CollabAgentStatus::NotFound => Span::from(label).red(),
     }
 }
 

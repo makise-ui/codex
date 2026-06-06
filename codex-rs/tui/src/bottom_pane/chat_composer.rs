@@ -261,6 +261,7 @@ use ratatui::style::Color;
 /// If the pasted content exceeds this number of characters, replace it with a
 /// placeholder in the UI.
 const LARGE_PASTE_CHAR_THRESHOLD: usize = 1000;
+const ULTRACODE_TRIGGER_KEYWORD: &str = "ultracode";
 
 fn user_input_too_large_message(actual_chars: usize) -> String {
     format!(
@@ -2629,6 +2630,17 @@ impl ChatComposer {
             .collect()
     }
 
+    fn ultracode_keyword_highlights(&self) -> Vec<(Range<usize>, Style)> {
+        if self.draft.is_bash_mode {
+            return Vec::new();
+        }
+
+        ultracode_keyword_ranges(self.draft.textarea.text())
+            .into_iter()
+            .map(|range| (range, Style::default().fg(Color::Magenta)))
+            .collect()
+    }
+
     /// Prepare text for submission/queuing. Returns None if submission should be suppressed.
     /// On success, clears pending paste payloads because placeholders have been expanded.
     ///
@@ -4419,6 +4431,7 @@ impl ChatComposer {
                     .render_ref_masked(textarea_rect, buf, &mut state, mask_char);
             } else {
                 let mut highlights = self.plugin_at_mention_highlights();
+                highlights.extend(self.ultracode_keyword_highlights());
                 let search_highlight_style =
                     Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
                 highlights.extend(
@@ -4461,6 +4474,23 @@ impl ChatComposer {
             }
         }
     }
+}
+
+fn ultracode_keyword_ranges(text: &str) -> Vec<Range<usize>> {
+    text.match_indices(ULTRACODE_TRIGGER_KEYWORD)
+        .filter_map(|(start, keyword)| {
+            let end = start + keyword.len();
+            let before = text[..start].chars().next_back();
+            let after = text[end..].chars().next();
+            let has_boundary_before = before.is_none_or(is_ultracode_keyword_boundary);
+            let has_boundary_after = after.is_none_or(is_ultracode_keyword_boundary);
+            (has_boundary_before && has_boundary_after).then_some(start..end)
+        })
+        .collect()
+}
+
+fn is_ultracode_keyword_boundary(ch: char) -> bool {
+    !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-'
 }
 
 #[cfg(test)]
@@ -4898,6 +4928,62 @@ mod tests {
             .find("@sample")
             .expect("expected plugin mention in composer row");
         buf[(mention_x as u16, textarea_row)].style().fg
+    }
+
+    fn composer_text_foreground_color(composer: &ChatComposer, needle: &str) -> Option<Color> {
+        let area = Rect::new(0, 0, 80, 5);
+        let mut buf = Buffer::empty(area);
+        composer.render(area, &mut buf);
+
+        let textarea_row = 1;
+        let row_text = (0..area.width)
+            .map(|x| {
+                buf[(x, textarea_row)]
+                    .symbol()
+                    .chars()
+                    .next()
+                    .unwrap_or(' ')
+            })
+            .collect::<String>();
+        let needle_x = row_text
+            .find(needle)
+            .unwrap_or_else(|| panic!("expected {needle:?} in composer row"));
+        buf[(needle_x as u16, textarea_row)].style().fg
+    }
+
+    #[test]
+    fn ultracode_keyword_uses_trigger_accent_style() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let sender = AppEventSender::new(tx);
+        let mut composer = ChatComposer::new(
+            /*has_input_focus*/ true,
+            sender,
+            /*enhanced_keys_supported*/ true,
+            "Ask Codex to do anything".to_string(),
+            /*disable_paste_burst*/ false,
+        );
+        composer.set_text_content(
+            "audit auth with ultracode".to_string(),
+            Vec::new(),
+            Vec::new(),
+        );
+
+        assert_eq!(
+            composer_text_foreground_color(&composer, "ultracode"),
+            Some(Color::Magenta)
+        );
+    }
+
+    #[test]
+    fn ultracode_keyword_ranges_require_standalone_keyword() {
+        assert_eq!(ultracode_keyword_ranges("ultracode"), vec![0..9]);
+        assert_eq!(
+            ultracode_keyword_ranges("try ultracode, then report"),
+            vec![4..13]
+        );
+        assert_eq!(ultracode_keyword_ranges("notultracode"), Vec::new());
+        assert_eq!(ultracode_keyword_ranges("ultracode2"), Vec::new());
+        assert_eq!(ultracode_keyword_ranges("ultra-code"), Vec::new());
     }
 
     #[test]

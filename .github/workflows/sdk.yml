@@ -138,6 +138,13 @@ jobs:
           set -euo pipefail
           "${CODEX_EXEC_PATH}" --version
 
+      - name: Upload Bazel-built codex
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: codex-linux-x64
+          path: ${{ env.CODEX_EXEC_PATH }}
+          if-no-files-found: error
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
